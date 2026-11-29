@@ -26,6 +26,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handler.HealthHandler)
+	handler.RegisterWebHandler(mux)
 	handler.RegisterRouteHandlers(mux, routeService)
 	mux.Handle("/apihub/", reverseProxy)
 

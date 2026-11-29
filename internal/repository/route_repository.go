@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"sort"
 	"sync"
 
 	"github.com/usuario/apishub/internal/domain"
@@ -10,6 +11,7 @@ import (
 // RouteRepository define as operações de persistência de rotas.
 type RouteRepository interface {
 	Criar(ctx context.Context, rota *domain.APIRoute) error
+	Listar(ctx context.Context) ([]*domain.APIRoute, error)
 	ObterPorID(ctx context.Context, id string) (*domain.APIRoute, error)
 	ObterPorSlug(ctx context.Context, slug string) (*domain.APIRoute, error)
 	AtualizarURL(ctx context.Context, slug string, novaURL string) (*domain.APIRoute, error)
@@ -40,8 +42,28 @@ func (r *MemoryRouteRepository) Criar(ctx context.Context, rota *domain.APIRoute
 		}
 	}
 
-	r.routes[rota.ID] = rota
+	copia := *rota
+	r.routes[rota.ID] = &copia
 	return nil
+}
+
+func (r *MemoryRouteRepository) Listar(ctx context.Context) ([]*domain.APIRoute, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	rotas := make([]*domain.APIRoute, 0, len(r.routes))
+	for _, rota := range r.routes {
+		copia := *rota
+		rotas = append(rotas, &copia)
+	}
+	sort.Slice(rotas, func(i, j int) bool {
+		return rotas[i].Slug < rotas[j].Slug
+	})
+	return rotas, nil
 }
 
 func (r *MemoryRouteRepository) ObterPorID(ctx context.Context, id string) (*domain.APIRoute, error) {
@@ -56,7 +78,8 @@ func (r *MemoryRouteRepository) ObterPorID(ctx context.Context, id string) (*dom
 	if !existe {
 		return nil, domain.ErrRotaNaoEncontrada
 	}
-	return rota, nil
+	copia := *rota
+	return &copia, nil
 }
 
 func (r *MemoryRouteRepository) ObterPorSlug(ctx context.Context, slug string) (*domain.APIRoute, error) {
@@ -69,7 +92,8 @@ func (r *MemoryRouteRepository) ObterPorSlug(ctx context.Context, slug string) (
 
 	for _, rota := range r.routes {
 		if rota.Slug == slug {
-			return rota, nil
+			copia := *rota
+			return &copia, nil
 		}
 	}
 	return nil, domain.ErrRotaNaoEncontrada

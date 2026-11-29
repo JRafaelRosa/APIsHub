@@ -11,7 +11,7 @@ import (
 
 func TestAtualizarURLValidaDestinoEPreservaSlug(t *testing.T) {
 	service := NewRouteService(repository.NewMemoryRouteRepository())
-	rota := &domain.APIRoute{ID: "1", Slug: "pagamento/pix", URLOriginal: "https://antiga.example"}
+	rota := &domain.APIRoute{ID: "1", Nome: "Pagamento Pix", Slug: "pagamento/pix", URLOriginal: "https://antiga.example"}
 	if err := service.Criar(context.Background(), rota); err != nil {
 		t.Fatal(err)
 	}

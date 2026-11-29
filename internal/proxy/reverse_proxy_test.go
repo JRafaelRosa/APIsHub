@@ -26,6 +26,17 @@ func (s *routeServiceStub) Criar(ctx context.Context, rota *domain.APIRoute) err
 	return nil
 }
 
+func (s *routeServiceStub) Listar(ctx context.Context) ([]*domain.APIRoute, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rotas := make([]*domain.APIRoute, 0, len(s.routes))
+	for _, rota := range s.routes {
+		rotas = append(rotas, rota)
+	}
+	return rotas, nil
+}
+
 func (s *routeServiceStub) ObterPorID(ctx context.Context, id string) (*domain.APIRoute, error) {
 	return nil, domain.ErrRotaNaoEncontrada
 }

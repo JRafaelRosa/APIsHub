@@ -38,3 +38,11 @@ go build -o apishub ./cmd/api
 
 # Executar na porta padrão (:8080) ou customizada via variável PORT
 PORT=8080 ./apishub
+```
+
+### Interface web e gerenciamento
+
+Acesse `http://localhost:8080/` para consultar o catálogo, cadastrar APIs,
+editar a URL original ou excluir uma rota. A interface é incorporada ao binário
+com `embed` e usa os endpoints `GET`/`POST /api/catalogo` e
+`PUT`/`DELETE /api/rotas/{slug}`.
