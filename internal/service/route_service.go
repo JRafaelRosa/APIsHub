@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"net/url"
-	"strings"
 
 	"github.com/usuario/apishub/internal/domain"
 	"github.com/usuario/apishub/internal/repository"
@@ -12,6 +10,7 @@ import (
 // RouteService define a camada de regras de negócio para rotas.
 type RouteService interface {
 	Criar(ctx context.Context, rota *domain.APIRoute) error
+	Listar(ctx context.Context) ([]*domain.APIRoute, error)
 	ObterPorID(ctx context.Context, id string) (*domain.APIRoute, error)
 	ObterPorSlug(ctx context.Context, slug string) (*domain.APIRoute, error)
 	AtualizarURL(ctx context.Context, slug string, novaURL string) (*domain.APIRoute, error)
@@ -28,7 +27,14 @@ func NewRouteService(repo repository.RouteRepository) RouteService {
 }
 
 func (s *routeService) Criar(ctx context.Context, rota *domain.APIRoute) error {
+	if err := rota.Validar(); err != nil {
+		return err
+	}
 	return s.repository.Criar(ctx, rota)
+}
+
+func (s *routeService) Listar(ctx context.Context) ([]*domain.APIRoute, error) {
+	return s.repository.Listar(ctx)
 }
 
 func (s *routeService) ObterPorID(ctx context.Context, id string) (*domain.APIRoute, error) {
@@ -40,8 +46,7 @@ func (s *routeService) ObterPorSlug(ctx context.Context, slug string) (*domain.A
 }
 
 func (s *routeService) AtualizarURL(ctx context.Context, slug string, novaURL string) (*domain.APIRoute, error) {
-	parsed, err := url.Parse(novaURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || strings.TrimSpace(novaURL) != novaURL {
+	if !domain.URLValida(novaURL) {
 		return nil, domain.ErrURLInvalida
 	}
 	return s.repository.AtualizarURL(ctx, slug, novaURL)

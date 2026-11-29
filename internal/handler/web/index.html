@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>APIHub | Catálogo de APIs</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f3f6fb;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { background: #14213d; color: white; padding: 2rem max(1.25rem, calc((100% - 1100px) / 2)); }
+    header h1 { margin: 0 0 .4rem; font-size: clamp(1.6rem, 3vw, 2.2rem); }
+    header p { margin: 0; color: #cbd5e1; }
+    main { max-width: 1100px; margin: 2rem auto; padding: 0 1.25rem; }
+    section { background: white; border: 1px solid #e1e7f0; border-radius: 12px; padding: 1.4rem; margin-bottom: 1.5rem; box-shadow: 0 8px 24px #1720330a; }
+    h2 { margin: 0 0 1rem; font-size: 1.2rem; }
+    form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    label { display: grid; gap: .4rem; font-weight: 600; font-size: .9rem; }
+    label.wide { grid-column: 1 / -1; }
+    input, textarea { width: 100%; padding: .7rem .75rem; border: 1px solid #cbd5e1; border-radius: 7px; font: inherit; }
+    textarea { min-height: 5rem; resize: vertical; }
+    button { border: 0; border-radius: 7px; padding: .65rem .85rem; background: #2457d6; color: white; font: inherit; font-weight: 600; cursor: pointer; }
+    button:hover { background: #1946b9; }
+    button.secondary { background: #e8eefb; color: #193d91; }
+    button.danger { background: #fff0ef; color: #a62c24; }
+    .form-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: .8rem; }
+    #mensagem { min-height: 1.4rem; color: #a62c24; }
+    #mensagem.sucesso { color: #167447; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 760px; }
+    th, td { padding: .85rem .65rem; border-bottom: 1px solid #e8edf4; text-align: left; vertical-align: top; }
+    th { color: #526078; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
+    td { font-size: .9rem; }
+    td a { color: #2457d6; overflow-wrap: anywhere; }
+    .actions { display: flex; gap: .4rem; }
+    .empty { color: #667085; text-align: center; padding: 1.5rem; }
+    @media (max-width: 640px) {
+      main { margin-top: 1rem; }
+      section { padding: 1rem; }
+      form { grid-template-columns: 1fr; }
+      label.wide, .form-actions { grid-column: auto; }
+      .form-actions { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>APIHub</h1>
+    <p>Gerencie suas integrações e rotas mascaradas em um só lugar.</p>
+  </header>
+  <main>
+    <section aria-labelledby="cadastro-titulo">
+      <h2 id="cadastro-titulo">Cadastrar API</h2>
+      <form id="form-cadastro">
+        <label>Nome
+          <input name="nome" required maxlength="120" placeholder="Ex.: Clima regional">
+        </label>
+        <label>Slug mascarado
+          <input name="slug" required pattern="[a-z0-9_-]+(/[a-z0-9_-]+)*" placeholder="clima/regiao">
+        </label>
+        <label class="wide">Descrição
+          <textarea name="descricao" placeholder="Descreva a finalidade desta API"></textarea>
+        </label>
+        <label class="wide">URL original
+          <input name="url_original" type="url" required placeholder="https://api.exemplo.com/v1">
+        </label>
+        <div class="form-actions">
+          <button type="submit">Cadastrar rota</button>
+          <span id="mensagem" role="status" aria-live="polite"></span>
+        </div>
+      </form>
+    </section>
+    <section aria-labelledby="catalogo-titulo">
+      <h2 id="catalogo-titulo">Catálogo de APIs</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>API</th><th>URL mascarada</th><th>URL original</th><th>Ações</th></tr>
+          </thead>
+          <tbody id="catalogo"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script>
+    const catalogo = document.querySelector("#catalogo");
+    const mensagem = document.querySelector("#mensagem");
+
+    async function requisicao(url, opcoes) {
+      const resposta = await fetch(url, opcoes);
+      if (!resposta.ok) {
+        let detalhe = `Falha na requisição (${resposta.status}).`;
+        const corpo = await resposta.json();
+        if (corpo.erro) detalhe = corpo.erro;
+        throw new Error(detalhe);
+      }
+      return resposta.status === 204 ? null : resposta.json();
+    }
+
+    function celula(texto) {
+      const elemento = document.createElement("td");
+      elemento.textContent = texto || "—";
+      return elemento;
+    }
+
+    async function carregarCatalogo() {
+      const rotas = await requisicao("/api/catalogo");
+      catalogo.replaceChildren();
+      if (!rotas.length) {
+        const linha = document.createElement("tr");
+        const vazio = document.createElement("td");
+        vazio.colSpan = 4;
+        vazio.className = "empty";
+        vazio.textContent = "Nenhuma API cadastrada.";
+        linha.append(vazio);
+        catalogo.append(linha);
+        return;
+      }
+
+      for (const rota of rotas) {
+        const linha = document.createElement("tr");
+        const info = document.createElement("td");
+        const nome = document.createElement("strong");
+        nome.textContent = rota.nome;
+        const descricao = document.createElement("div");
+        descricao.textContent = rota.descricao || "";
+        descricao.style.color = "#667085";
+        descricao.style.marginTop = ".3rem";
+        info.append(nome, descricao);
+
+        const mascarada = document.createElement("td");
+        const link = document.createElement("a");
+        link.href = rota.url_mascarada;
+        link.textContent = rota.url_mascarada;
+        mascarada.append(link);
+        const copiar = document.createElement("button");
+        copiar.type = "button";
+        copiar.className = "secondary";
+        copiar.textContent = "Copiar";
+        copiar.setAttribute("aria-label", `Copiar URL mascarada de ${rota.nome}`);
+        copiar.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(rota.url_mascarada);
+            mostrarMensagem("URL mascarada copiada.", true);
+          } catch (_) {
+            mostrarMensagem("Não foi possível copiar a URL neste navegador.");
+          }
+        });
+        mascarada.append(document.createElement("br"), copiar);
+
+        const original = document.createElement("td");
+        const linkOriginal = document.createElement("a");
+        linkOriginal.href = rota.url_original;
+        linkOriginal.textContent = rota.url_original;
+        linkOriginal.target = "_blank";
+        linkOriginal.rel = "noopener noreferrer";
+        original.append(linkOriginal);
+
+        const acoes = document.createElement("td");
+        acoes.className = "actions";
+        const editar = document.createElement("button");
+        editar.type = "button";
+        editar.className = "secondary";
+        editar.textContent = "Editar URL";
+        editar.addEventListener("click", () => editarURL(rota));
+        const excluir = document.createElement("button");
+        excluir.type = "button";
+        excluir.className = "danger";
+        excluir.textContent = "Excluir";
+        excluir.addEventListener("click", () => excluirRota(rota));
+        acoes.append(editar, excluir);
+
+        linha.append(info, mascarada, original, acoes);
+        catalogo.append(linha);
+      }
+    }
+
+    function mostrarMensagem(texto, sucesso) {
+      mensagem.textContent = texto;
+      mensagem.classList.toggle("sucesso", Boolean(sucesso));
+    }
+
+    async function editarURL(rota) {
+      const url = window.prompt(`Nova URL original para ${rota.nome}:`, rota.url_original);
+      if (url === null) return;
+      try {
+        await requisicao(`/api/rotas/${rota.slug.split("/").map(encodeURIComponent).join("/")}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url_original: url })
+        });
+        mostrarMensagem("URL original atualizada.", true);
+        await carregarCatalogo();
+      } catch (erro) {
+        mostrarMensagem(erro.message);
+      }
+    }
+
+    async function excluirRota(rota) {
+      if (!window.confirm(`Excluir a rota "${rota.nome}"?`)) return;
+      try {
+        await requisicao(`/api/rotas/${rota.slug.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" });
+        mostrarMensagem("Rota excluída.", true);
+        await carregarCatalogo();
+      } catch (erro) {
+        mostrarMensagem(erro.message);
+      }
+    }
+
+    document.querySelector("#form-cadastro").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      const formulario = new FormData(evento.currentTarget);
+      const payload = Object.fromEntries(formulario.entries());
+      try {
+        await requisicao("/api/catalogo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        evento.currentTarget.reset();
+        mostrarMensagem("API cadastrada com sucesso.", true);
+        await carregarCatalogo();
+      } catch (erro) {
+        mostrarMensagem(erro.message);
+      }
+    });
+
+    carregarCatalogo().catch((erro) => mostrarMensagem(erro.message));
+  </script>
+</body>
+</html>
