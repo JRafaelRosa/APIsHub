@@ -28,7 +28,7 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 		writeJSON(w, http.StatusOK, resposta)
 	})
 
-	mux.HandleFunc("POST /api/catalogo", func(w http.ResponseWriter, r *http.Request) {
+	cadastrar := func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			Nome        string `json:"nome"`
 			Descricao   string `json:"descricao"`
@@ -59,7 +59,7 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 			Ativa:       true,
 			CriadaEm:    time.Now(),
 		}
-		switch err := routeService.Criar(r.Context(), rota); {
+		switch err := routeService.Cadastrar(r.Context(), rota, r.Header.Get("X-Operador")); {
 		case errors.Is(err, domain.ErrSlugDuplicado):
 			writeError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, domain.ErrNomeInvalido),
@@ -72,7 +72,10 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 			w.Header().Set("Location", "/api/rotas/"+rota.Slug)
 			writeJSON(w, http.StatusCreated, novaRespostaCatalogo(r, rota))
 		}
-	})
+	}
+	mux.HandleFunc("POST /api/rotas", cadastrar)
+	// Mantém compatibilidade com a rota de cadastro anterior.
+	mux.HandleFunc("POST /api/catalogo", cadastrar)
 
 	mux.HandleFunc("PUT /api/rotas/{slug...}", func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
@@ -88,7 +91,7 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 			return
 		}
 
-		rota, err := routeService.AtualizarURL(r.Context(), r.PathValue("slug"), payload.URLOriginal)
+		rota, err := routeService.AtualizarURL(r.Context(), r.PathValue("slug"), payload.URLOriginal, r.Header.Get("X-Operador"))
 		switch {
 		case errors.Is(err, domain.ErrURLInvalida):
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -102,7 +105,7 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 	})
 
 	mux.HandleFunc("DELETE /api/rotas/{slug...}", func(w http.ResponseWriter, r *http.Request) {
-		err := routeService.Remover(r.Context(), r.PathValue("slug"))
+		err := routeService.Remover(r.Context(), r.PathValue("slug"), r.Header.Get("X-Operador"))
 		switch {
 		case errors.Is(err, domain.ErrRotaNaoEncontrada):
 			writeError(w, http.StatusNotFound, err.Error())
@@ -111,6 +114,18 @@ func RegisterRouteHandlers(mux *http.ServeMux, routeService service.RouteService
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
+	})
+
+	mux.HandleFunc("GET /api/historico", func(w http.ResponseWriter, r *http.Request) {
+		registros, err := routeService.ListarHistorico(r.Context(), r.URL.Query().Get("slug"))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "erro interno")
+			return
+		}
+		if registros == nil {
+			registros = make([]domain.AuditLog, 0)
+		}
+		writeJSON(w, http.StatusOK, registros)
 	})
 }
 

@@ -16,7 +16,7 @@ import (
 )
 
 func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
-	routeService := service.NewRouteService(repository.NewMemoryRouteRepository())
+	routeService := service.NewRouteService(repository.NewMemoryRouteRepository(), repository.NewInMemoryAuditRepository())
 	mux := http.NewServeMux()
 	RegisterRouteHandlers(mux, routeService)
 
@@ -29,7 +29,8 @@ func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
 	payload := `{"nome":"Clima regional","descricao":"Previsão por região","slug":"clima/regiao","url_original":"https://api.example.com/v1"}`
 	criar := func() *httptest.ResponseRecorder {
 		resposta := httptest.NewRecorder()
-		requisicao := httptest.NewRequest(http.MethodPost, "/api/catalogo", strings.NewReader(payload))
+		requisicao := httptest.NewRequest(http.MethodPost, "/api/rotas", strings.NewReader(payload))
+		requisicao.Header.Set("X-Operador", "teste")
 		mux.ServeHTTP(resposta, requisicao)
 		return resposta
 	}
@@ -52,6 +53,13 @@ func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
 	}
 	if duplicada := criar(); duplicada.Code != http.StatusConflict {
 		t.Fatalf("status para slug duplicado esperado %d, recebido %d", http.StatusConflict, duplicada.Code)
+	}
+	historico, err := routeService.ListarHistorico(context.Background(), "clima/regiao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(historico) != 1 {
+		t.Fatalf("conflito 409 não deve gerar registro adicional: %+v", historico)
 	}
 
 	listar := httptest.NewRecorder()
@@ -82,10 +90,10 @@ func TestAtualizarRemoverERetornar404NoProxy(t *testing.T) {
 	defer novo.Close()
 
 	repo := repository.NewMemoryRouteRepository()
-	routeService := service.NewRouteService(repo)
-	if err := routeService.Criar(context.Background(), &domain.APIRoute{
+	routeService := service.NewRouteService(repo, repository.NewInMemoryAuditRepository())
+	if err := routeService.Cadastrar(context.Background(), &domain.APIRoute{
 		ID: "1", Nome: "Pagamento Pix", Slug: "pagamento/pix", URLOriginal: antigo.URL, Ativa: true,
-	}); err != nil {
+	}, "setup"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -126,7 +134,8 @@ func TestAtualizarRemoverERetornar404NoProxy(t *testing.T) {
 }
 
 func TestEndpointsDeRotaRetornamErrosDeValidacaoENaoEncontrada(t *testing.T) {
-	routeService := service.NewRouteService(repository.NewMemoryRouteRepository())
+	audit := repository.NewInMemoryAuditRepository()
+	routeService := service.NewRouteService(repository.NewMemoryRouteRepository(), audit)
 	mux := http.NewServeMux()
 	RegisterRouteHandlers(mux, routeService)
 
@@ -151,5 +160,77 @@ func TestEndpointsDeRotaRetornamErrosDeValidacaoENaoEncontrada(t *testing.T) {
 				t.Fatalf("status esperado %d, recebido %d: %s", test.status, response.Code, response.Body)
 			}
 		})
+	}
+	historico, err := audit.Listar(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(historico) != 0 {
+		t.Fatalf("erros 400/404 não devem gerar histórico: %+v", historico)
+	}
+}
+
+func TestHistoricoHTTPRegistraMutacoesFiltraSlugEIgnoraFalhas(t *testing.T) {
+	audit := repository.NewInMemoryAuditRepository()
+	routeService := service.NewRouteService(repository.NewMemoryRouteRepository(), audit)
+	mux := http.NewServeMux()
+	RegisterRouteHandlers(mux, routeService)
+	chamar := func(method, path, body, operador string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		if operador != "" {
+			request.Header.Set("X-Operador", operador)
+		}
+		mux.ServeHTTP(response, request)
+		return response
+	}
+
+	criada := chamar(http.MethodPost, "/api/rotas", `{"nome":"Clima","slug":"clima/regiao","url_original":"https://antiga.example"}`, "bia")
+	if criada.Code != http.StatusCreated {
+		t.Fatalf("POST esperado %d, recebido %d: %s", http.StatusCreated, criada.Code, criada.Body)
+	}
+	editada := chamar(http.MethodPut, "/api/rotas/clima/regiao", `{"url_original":"https://nova.example"}`, "bia")
+	if editada.Code != http.StatusOK {
+		t.Fatalf("PUT esperado %d, recebido %d: %s", http.StatusOK, editada.Code, editada.Body)
+	}
+	excluida := chamar(http.MethodDelete, "/api/rotas/clima/regiao", "", "bia")
+	if excluida.Code != http.StatusNoContent {
+		t.Fatalf("DELETE esperado %d, recebido %d", http.StatusNoContent, excluida.Code)
+	}
+
+	if response := chamar(http.MethodPost, "/api/rotas", `{"nome":"","slug":"ruim","url_original":"https://destino.example"}`, "bia"); response.Code != http.StatusBadRequest {
+		t.Fatalf("POST inválido esperado 400, recebido %d", response.Code)
+	}
+	if response := chamar(http.MethodPut, "/api/rotas/ausente", `{"url_original":"https://destino.example"}`, "bia"); response.Code != http.StatusNotFound {
+		t.Fatalf("PUT inexistente esperado 404, recebido %d", response.Code)
+	}
+	if response := chamar(http.MethodDelete, "/api/rotas/ausente", "", "bia"); response.Code != http.StatusNotFound {
+		t.Fatalf("DELETE inexistente esperado 404, recebido %d", response.Code)
+	}
+
+	resposta := chamar(http.MethodGet, "/api/historico?slug=clima%2Fregiao", "", "")
+	if resposta.Code != http.StatusOK || !strings.Contains(resposta.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("GET histórico inesperado: status=%d content-type=%q body=%s", resposta.Code, resposta.Header().Get("Content-Type"), resposta.Body)
+	}
+	var historico []domain.AuditLog
+	if err := json.Unmarshal(resposta.Body.Bytes(), &historico); err != nil {
+		t.Fatal(err)
+	}
+	if len(historico) != 3 || historico[0].Operacao != domain.OperacaoExclusao ||
+		historico[1].Detalhes != "https://antiga.example -> https://nova.example" ||
+		historico[2].Operacao != domain.OperacaoCriacao || historico[0].Quem != "bia" {
+		t.Fatalf("histórico filtrado inesperado: %+v", historico)
+	}
+
+	semCorrespondencias := chamar(http.MethodGet, "/api/historico?slug=inexistente", "", "")
+	if semCorrespondencias.Code != http.StatusOK || strings.TrimSpace(semCorrespondencias.Body.String()) != "[]" {
+		t.Fatalf("histórico sem resultados deve retornar []: status=%d body=%q", semCorrespondencias.Code, semCorrespondencias.Body.String())
+	}
+	todos := chamar(http.MethodGet, "/api/historico", "", "")
+	if err := json.Unmarshal(todos.Body.Bytes(), &historico); err != nil {
+		t.Fatal(err)
+	}
+	if len(historico) != 3 {
+		t.Fatalf("falhas 400/404 não devem gerar histórico; recebido %+v", historico)
 	}
 }

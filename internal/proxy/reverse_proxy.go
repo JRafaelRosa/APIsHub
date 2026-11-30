@@ -18,13 +18,13 @@ const defaultTimeout = 5 * time.Second
 
 // ReverseProxyAdapter encaminha requisições mascaradas para APIs externas.
 type ReverseProxyAdapter struct {
-	routeService service.RouteService
+	routeService service.RouteReader
 	proxy        *httputil.ReverseProxy
 	timeout      time.Duration
 }
 
 // NewReverseProxyAdapter cria um adaptador. Timeout <= 0 usa o padrão de 5 segundos.
-func NewReverseProxyAdapter(routeService service.RouteService, timeout time.Duration) *ReverseProxyAdapter {
+func NewReverseProxyAdapter(routeService service.RouteReader, timeout time.Duration) *ReverseProxyAdapter {
 	if timeout <= 0 {
 		timeout = defaultTimeout
 	}
