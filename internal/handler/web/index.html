@@ -57,6 +57,9 @@
     <section aria-labelledby="cadastro-titulo">
       <h2 id="cadastro-titulo">Cadastrar API</h2>
       <form id="form-cadastro">
+        <label class="wide">Operador (opcional)
+          <input id="operador" name="operador" maxlength="120" placeholder="Identificação de quem está operando">
+        </label>
         <label>Nome
           <input name="nome" required maxlength="120" placeholder="Ex.: Clima regional">
         </label>
@@ -86,10 +89,35 @@
         </table>
       </div>
     </section>
+    <section aria-labelledby="historico-titulo">
+      <h2 id="historico-titulo">Histórico de alterações</h2>
+      <form id="form-historico">
+        <label>Filtrar por slug
+          <input id="filtro-slug" name="slug" placeholder="Ex.: clima/regiao">
+        </label>
+        <div class="form-actions">
+          <button type="submit">Consultar histórico</button>
+        </div>
+      </form>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Quando (UTC)</th><th>Operação</th><th>Slug</th><th>Quem</th><th>Detalhes</th></tr>
+          </thead>
+          <tbody id="historico"></tbody>
+        </table>
+      </div>
+    </section>
   </main>
   <script>
     const catalogo = document.querySelector("#catalogo");
+    const historico = document.querySelector("#historico");
     const mensagem = document.querySelector("#mensagem");
+    const operador = document.querySelector("#operador");
+
+    function headersOperador(headers = {}) {
+      return { ...headers, "X-Operador": operador.value.trim() };
+    }
 
     async function requisicao(url, opcoes) {
       const resposta = await fetch(url, opcoes);
@@ -191,11 +219,12 @@
       try {
         await requisicao(`/api/rotas/${rota.slug.split("/").map(encodeURIComponent).join("/")}`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: headersOperador({ "Content-Type": "application/json" }),
           body: JSON.stringify({ url_original: url })
         });
         mostrarMensagem("URL original atualizada.", true);
         await carregarCatalogo();
+        await carregarHistorico();
       } catch (erro) {
         mostrarMensagem(erro.message);
       }
@@ -204,9 +233,13 @@
     async function excluirRota(rota) {
       if (!window.confirm(`Excluir a rota "${rota.nome}"?`)) return;
       try {
-        await requisicao(`/api/rotas/${rota.slug.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" });
+        await requisicao(`/api/rotas/${rota.slug.split("/").map(encodeURIComponent).join("/")}`, {
+          method: "DELETE",
+          headers: headersOperador()
+        });
         mostrarMensagem("Rota excluída.", true);
         await carregarCatalogo();
+        await carregarHistorico();
       } catch (erro) {
         mostrarMensagem(erro.message);
       }
@@ -216,21 +249,63 @@
       evento.preventDefault();
       const formulario = new FormData(evento.currentTarget);
       const payload = Object.fromEntries(formulario.entries());
+      delete payload.operador;
+      const identificacaoOperador = operador.value;
       try {
-        await requisicao("/api/catalogo", {
+        await requisicao("/api/rotas", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: headersOperador({ "Content-Type": "application/json" }),
           body: JSON.stringify(payload)
         });
         evento.currentTarget.reset();
+        operador.value = identificacaoOperador;
         mostrarMensagem("API cadastrada com sucesso.", true);
         await carregarCatalogo();
+        await carregarHistorico();
+      } catch (erro) {
+        mostrarMensagem(erro.message);
+      }
+    });
+
+    async function carregarHistorico() {
+      const slug = document.querySelector("#filtro-slug").value.trim();
+      const query = slug ? `?slug=${encodeURIComponent(slug)}` : "";
+      const registros = await requisicao(`/api/historico${query}`);
+      historico.replaceChildren();
+      if (!registros.length) {
+        const linha = document.createElement("tr");
+        const vazio = document.createElement("td");
+        vazio.colSpan = 5;
+        vazio.className = "empty";
+        vazio.textContent = "Nenhuma alteração encontrada.";
+        linha.append(vazio);
+        historico.append(linha);
+        return;
+      }
+      for (const registro of registros) {
+        const linha = document.createElement("tr");
+        linha.append(
+          celula(new Date(registro.quando).toLocaleString("pt-BR", { timeZone: "UTC" }) + " UTC"),
+          celula(registro.operacao),
+          celula(registro.slug),
+          celula(registro.quem),
+          celula(registro.detalhes)
+        );
+        historico.append(linha);
+      }
+    }
+
+    document.querySelector("#form-historico").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      try {
+        await carregarHistorico();
       } catch (erro) {
         mostrarMensagem(erro.message);
       }
     });
 
     carregarCatalogo().catch((erro) => mostrarMensagem(erro.message));
+    carregarHistorico().catch((erro) => mostrarMensagem(erro.message));
   </script>
 </body>
 </html>

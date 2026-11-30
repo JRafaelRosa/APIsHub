@@ -20,8 +20,9 @@ func main() {
 		porta = ":" + porta
 	}
 
-	repository := repository.NewMemoryRouteRepository()
-	routeService := service.NewRouteService(repository)
+	routeRepository := repository.NewMemoryRouteRepository()
+	auditRepository := repository.NewInMemoryAuditRepository()
+	routeService := service.NewRouteService(routeRepository, auditRepository)
 	reverseProxy := proxy.NewReverseProxyAdapter(routeService, 0)
 
 	mux := http.NewServeMux()
