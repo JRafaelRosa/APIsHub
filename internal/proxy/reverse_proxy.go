@@ -120,6 +120,23 @@ func concatenarPaths(basePath, subPath string) string {
 func (a *ReverseProxyAdapter) modifyResponse(res *http.Response) error {
 	res.Header.Del("Server")
 	res.Header.Del("X-Powered-By")
+	if location := res.Header.Get("Location"); location != "" {
+		parsed, err := url.Parse(location)
+		if err != nil {
+			// Se não for possível interpretar o header, removê-lo evita expor
+			// acidentalmente uma autoridade externa malformada.
+			res.Header.Del("Location")
+		} else if parsed.IsAbs() || parsed.Host != "" {
+			// Redirecionamentos absolutos da API externa são convertidos em
+			// referências relativas, preservando path, query e fragmento.
+			res.Header.Set("Location", (&url.URL{
+				Path:     parsed.Path,
+				RawPath:  parsed.RawPath,
+				RawQuery: parsed.RawQuery,
+				Fragment: parsed.Fragment,
+			}).String())
+		}
+	}
 	return nil
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -56,7 +57,11 @@ func (s *routeService) Cadastrar(ctx context.Context, rota *domain.APIRoute, que
 		return err
 	}
 	entry.Quando = time.Now().UTC()
-	return s.audit.Registrar(ctx, entry)
+	if err := s.audit.Registrar(ctx, entry); err != nil {
+		rollbackErr := s.repository.Remover(context.WithoutCancel(ctx), rota.Slug)
+		return erroAuditoriaComRollback("criação", err, rollbackErr)
+	}
+	return nil
 }
 
 func (s *routeService) Listar(ctx context.Context) ([]*domain.APIRoute, error) {
@@ -93,7 +98,8 @@ func (s *routeService) AtualizarURL(ctx context.Context, slug string, novaURL st
 	}
 	entry.Quando = time.Now().UTC()
 	if err := s.audit.Registrar(ctx, entry); err != nil {
-		return nil, err
+		_, rollbackErr := s.repository.AtualizarURL(context.WithoutCancel(ctx), slug, anterior.URLOriginal)
+		return nil, erroAuditoriaComRollback("edição", err, rollbackErr)
 	}
 	return atualizada, nil
 }
@@ -101,6 +107,10 @@ func (s *routeService) AtualizarURL(ctx context.Context, slug string, novaURL st
 func (s *routeService) Remover(ctx context.Context, slug string, quem string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	anterior, err := s.repository.ObterPorSlug(ctx, slug)
+	if err != nil {
+		return err
+	}
 	entry, err := novoRegistroAuditoria(slug, domain.OperacaoExclusao, quem, "slug removido: "+slug)
 	if err != nil {
 		return err
@@ -109,7 +119,19 @@ func (s *routeService) Remover(ctx context.Context, slug string, quem string) er
 		return err
 	}
 	entry.Quando = time.Now().UTC()
-	return s.audit.Registrar(ctx, entry)
+	if err := s.audit.Registrar(ctx, entry); err != nil {
+		rollbackErr := s.repository.Criar(context.WithoutCancel(ctx), anterior)
+		return erroAuditoriaComRollback("exclusão", err, rollbackErr)
+	}
+	return nil
+}
+
+func erroAuditoriaComRollback(operacao string, auditErr, rollbackErr error) error {
+	auditFailure := fmt.Errorf("falha ao registrar auditoria da %s: %w", operacao, auditErr)
+	if rollbackErr != nil {
+		return errors.Join(auditFailure, fmt.Errorf("falha ao reverter %s: %w", operacao, rollbackErr))
+	}
+	return auditFailure
 }
 
 func (s *routeService) ListarHistorico(ctx context.Context, slugFilter string) ([]domain.AuditLog, error) {

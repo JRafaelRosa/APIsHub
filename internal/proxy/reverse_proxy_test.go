@@ -2,12 +2,13 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,7 +82,14 @@ func novoProxy(t *testing.T, routes map[string]*domain.APIRoute, timeout time.Du
 	return adapter
 }
 
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 func TestReverseProxyEncaminhaGETQuerySubrotaHostECabecalhos(t *testing.T) {
+	var externalHost string
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			t.Errorf("método esperado GET, recebido %s", r.Method)
@@ -92,7 +100,7 @@ func TestReverseProxyEncaminhaGETQuerySubrotaHostECabecalhos(t *testing.T) {
 		if r.URL.RawQuery != "uf=PR&cidade=curitiba" {
 			t.Errorf("query inesperada: %s", r.URL.RawQuery)
 		}
-		if r.Host != strings.TrimPrefix(externalURLPlaceholder, "http://") {
+		if r.Host != externalHost {
 			t.Errorf("Host inesperado: %s", r.Host)
 		}
 		w.Header().Set("Server", "api-externa")
@@ -102,7 +110,7 @@ func TestReverseProxyEncaminhaGETQuerySubrotaHostECabecalhos(t *testing.T) {
 		_, _ = w.Write([]byte(`{"resultado":"ok"}`))
 	}))
 	defer external.Close()
-	externalURLPlaceholder = external.URL
+	externalHost = strings.TrimPrefix(external.URL, "http://")
 
 	routes := map[string]*domain.APIRoute{
 		"clima": {Slug: "clima", URLOriginal: external.URL + "/clima", Ativa: true},
@@ -127,8 +135,6 @@ func TestReverseProxyEncaminhaGETQuerySubrotaHostECabecalhos(t *testing.T) {
 		t.Errorf("corpo inesperado: %s", rec.Body.String())
 	}
 }
-
-var externalURLPlaceholder string
 
 func TestReverseProxyEncaminhaPOSTBody(t *testing.T) {
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -229,4 +235,66 @@ func TestReverseProxyFalhaConexao(t *testing.T) {
 	}
 }
 
-var _ = errors.New
+func TestReverseProxyRemoveHostExternoDoLocation(t *testing.T) {
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "https://origem-secreta.example/continua?chave=valor#parte")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer external.Close()
+
+	proxy := novoProxy(t, map[string]*domain.APIRoute{
+		"redireciona": {Slug: "redireciona", URLOriginal: external.URL, Ativa: true},
+	}, time.Second)
+	rec := httptest.NewRecorder()
+	proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/apihub/redireciona", nil))
+
+	location := rec.Header().Get("Location")
+	if strings.Contains(location, "origem-secreta.example") || location != "/continua?chave=valor#parte" {
+		t.Fatalf("Location deveria ocultar o host externo, recebido %q", location)
+	}
+}
+
+func TestReverseProxyTimeoutPadraoCincoSegundos(t *testing.T) {
+	adapter := NewReverseProxyAdapter(&routeServiceStub{routes: map[string]*domain.APIRoute{}}, 0)
+	if adapter.timeout != 5*time.Second {
+		t.Fatalf("timeout padrão esperado 5s, recebido %s", adapter.timeout)
+	}
+}
+
+func TestReverseProxyCemRequisicoesConcorrentesLatenciaRNF01(t *testing.T) {
+	adapter := NewReverseProxyAdapter(&routeServiceStub{routes: map[string]*domain.APIRoute{
+		"rapida": {Slug: "rapida", URLOriginal: "https://api.example.test", Ativa: true},
+	}}, time.Second)
+	adapter.proxy.Transport = roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("ok")),
+			Request:    req,
+		}, nil
+	})
+	const quantidade = 100
+	duracoes := make([]time.Duration, quantidade)
+	var wg sync.WaitGroup
+	for i := 0; i < quantidade; i++ {
+		wg.Add(1)
+		go func(indice int) {
+			defer wg.Done()
+			inicio := time.Now()
+			rec := httptest.NewRecorder()
+			adapter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/apihub/rapida", nil))
+			duracoes[indice] = time.Since(inicio)
+			if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
+				t.Errorf("resposta concorrente inesperada: status=%d body=%q", rec.Code, rec.Body.String())
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	sort.Slice(duracoes, func(i, j int) bool { return duracoes[i] < duracoes[j] })
+	p95 := duracoes[(95*quantidade+99)/100-1]
+	t.Logf("p95 de %d requisições concorrentes: %s", quantidade, p95)
+	if p95 > 15*time.Millisecond {
+		t.Fatalf("p95 de 100 requisições concorrentes excedeu RNF-01: %s > 15ms", p95)
+	}
+}

@@ -1,31 +1,35 @@
-# ADR-001: Adoção de Arquitetura em Camadas com Padrão Proxy para o APIHub
+# ADR-001: Arquitetura em Camadas e Proxy Reverso
 
 ## Status
 Aceito
 
 ## Contexto
-O APIHub precisa atuar como ponto central de entrada para múltiplas APIs externas, mantendo um catálogo de rotas mascaradas e realizando o encaminhamento HTTP de baixa latência. O time possui 4 integrantes com perfis complementares trabalhando em sprints curtas de 2 semanas em Go, exigindo baixo acoplamento para permitir testes unitários isolados sem depender da internet ou de APIs reais durante o desenvolvimento.
+O APIHub centraliza o acesso a APIs externas por slugs mascarados. O desenho precisa permitir testar HTTP e regras de negócio sem internet, manter o fluxo de dependências compreensível e registrar alterações de catálogo sem misturar histórico com as rotas ativas. O código entregue também incorpora uma interface HTML no executável.
 
 ## Decisão
-Adotaremos uma **Arquitetura em Camadas** (inspirada em Sommerville, Fig. 6.8) organizada em quatro pacotes Go distintos com fluxo unidirecional de dependências:
-1. **`handler` (Apresentação/HTTP):** Recebe requisições REST e de proxy, valida entradas e serializa respostas.
-2. **`service` (Domínio/Regras de Negócio):** Valida unicidade de slugs, formata URLs mascaradas e coordena regras do catálogo.
-3. **`repository` (Persistência):** Armazena e recupera os metadados das APIs (inicialmente em memória com proteção `sync.RWMutex` e persistência em arquivo JSON).
-4. **`proxy` (Integração Externa):** Encapsula o encaminhamento HTTP reverso.
+Adotar camadas com contratos explícitos e dependências injetadas:
 
-### Requisitos Não Funcionais Atendidos
-- **RNF-01 (Baixa Latência ≤ 15 ms):** A separação clara permite manter o catálogo em estrutura indexada em memória (`map[string]APIRoute` com `RWMutex`) na camada de repositório, garantindo resolução de rota em tempo $O(1)$ sem I/O de disco a cada chamada de proxy.
-- **RNF-03 (Portabilidade em Binário Único):** Ao isolar a camada de repositório por interface, evitamos dependências externas pesadas de banco de dados, mantendo o sistema compilável em um único binário Go.
+1. **`handler`:** endpoints REST, health check e interface HTML; a página usa `embed`.
+2. **`service`:** `RouteReader` expõe as consultas requeridas pelo proxy; `RouteService` compõe `RouteReader` e coordena CRUD, regras e auditoria.
+3. **`repository`:** `RouteRepository` e `AuditRepository` abstraem armazenamento. As implementações atuais são `MemoryRouteRepository` e `InMemoryAuditRepository`.
+4. **`domain`:** `APIRoute` e `AuditLog` representam catálogo e eventos de auditoria.
+5. **`proxy`:** `ReverseProxyAdapter` encapsula `net/http/httputil.ReverseProxy`, timeout e sanitização de respostas.
 
-### Desvantagem do Estilo Arquitetural e Mitigação
-- **Desvantagem (Sommerville, p. 157):** Na arquitetura em camadas, a passagem de dados por múltiplas abstrações pode gerar custo extra de desempenho (overhead) e código repetitivo de mapeamento.
-- **Mitigação:** Passaremos ponteiros de structs de domínio imutáveis (`*domain.APIRoute`) entre `repository`, `service` e `proxy` sem serializações intermediárias, além de reutilizar um único `http.Transport` com pool de conexões keep-alive na camada de proxy.
+O catálogo e o histórico são armazenados apenas em memória, com `sync.RWMutex`. A busca de rota por slug percorre linearmente o catálogo ativo (**O(n)**). O `RouteService` serializa mutações; se a gravação de auditoria falha depois de uma alteração, tenta desfazer a mutação e reporta também eventual falha dessa compensação. Não há transação durável nem persistência em arquivo/banco.
 
-### Padrão de Projeto Pretendido
-- **Padrão:** **Proxy** (Estrutural).
-- **Problema:** Os clientes precisam consumir APIs externas heterogêneas sem conhecer suas URLs reais, cabeçalhos internos ou detalhes de conexão, além de exigir controle de timeout e ocultação de origem.
-- **Consequência:** O componente `ReverseProxyAdapter` atua como substituto (proxy) das APIs externas, interceptando toda chamada para `/apihub/{slug}`, aplicando políticas de timeout e sanitização de headers antes de repassar ao servidor real.
+### Requisitos Não Funcionais
+
+- **RNF-01:** medir o p95 do fluxo proxy sob 100 chamadas concorrentes e manter o overhead definido pela especificação. A busca linear pode limitar a escala em catálogos grandes; não se presume O(1).
+- **RNF-02:** o proxy aplica timeout padrão de 5 segundos, substituível por configuração no construtor.
+- **RNF-03:** a página é embutida no binário e a compilação sem CGO é validada pelo CI.
+- **RNF-04:** o repositório de auditoria usa sincronização concorrente e é testado com 1.000 registros.
+
+### Padrão Proxy
+
+`ReverseProxyAdapter` localiza um slug ativo, encaminha método, path, query e body à URL original e devolve status/body. Headers de infraestrutura são removidos e um `Location` absoluto é tornado relativo, evitando revelar host externo. Respostas de erro de rede são normalizadas para `502` ou `504`.
 
 ## Consequências
-- **Positivas:** Facilidade para aplicar TDD na camada `service` e `proxy` usando `httptest.NewServer`; divisão clara de tarefas entre os membros da equipe.
-- **Negativas:** Exige disciplina para não pular camadas (ex.: handlers chamando repositórios diretamente).
+
+- **Positivas:** handlers e serviços são testáveis isoladamente; os repositórios podem ser substituídos; `httptest` permite testes sem serviços externos reais; histórico e catálogo têm responsabilidades separadas.
+- **Negativas e riscos assumidos:** estado e auditoria se perdem no reinício; busca por slug é O(n); a sincronização e o lock do serviço podem limitar throughput de escritas; compensação não equivale a transação durável se o próprio repositório falhar durante rollback.
+- **Mitigações atuais:** `sync.RWMutex`, testes concorrentes e `-race`, tentativa de rollback em falha de auditoria, timeout de proxy e CI com build `CGO_ENABLED=0`.
