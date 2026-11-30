@@ -3,11 +3,13 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/usuario/apishub/internal/domain"
 	"github.com/usuario/apishub/internal/proxy"
@@ -40,6 +42,9 @@ func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
 		t.Fatalf("status POST esperado %d, recebido %d: %s", http.StatusCreated, resposta.Code, resposta.Body)
 	}
 	var criada struct {
+		ID           string `json:"id"`
+		Nome         string `json:"nome"`
+		Descricao    string `json:"descricao"`
 		Slug         string `json:"slug"`
 		URLMascarada string `json:"url_mascarada"`
 		URLOriginal  string `json:"url_original"`
@@ -47,7 +52,8 @@ func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
 	if err := json.Unmarshal(resposta.Body.Bytes(), &criada); err != nil {
 		t.Fatal(err)
 	}
-	if criada.Slug != "clima/regiao" || criada.URLOriginal != "https://api.example.com/v1" ||
+	if criada.ID == "" || criada.Nome != "Clima regional" || criada.Descricao != "Previsão por região" ||
+		criada.Slug != "clima/regiao" || criada.URLOriginal != "https://api.example.com/v1" ||
 		criada.URLMascarada != "http://example.com/apihub/clima/regiao" {
 		t.Fatalf("resposta de cadastro inesperada: %+v", criada)
 	}
@@ -68,13 +74,24 @@ func TestCatalogoCriaListaERetornaConflitoParaSlugDuplicado(t *testing.T) {
 		t.Fatalf("status GET esperado %d, recebido %d", http.StatusOK, listar.Code)
 	}
 	var catalogo []struct {
-		Slug string `json:"slug"`
+		ID           string `json:"id"`
+		Nome         string `json:"nome"`
+		Descricao    string `json:"descricao"`
+		Slug         string `json:"slug"`
+		URLMascarada string `json:"url_mascarada"`
+		URLOriginal  string `json:"url_original"`
 	}
 	if err := json.Unmarshal(listar.Body.Bytes(), &catalogo); err != nil {
 		t.Fatal(err)
 	}
-	if len(catalogo) != 1 || catalogo[0].Slug != "clima/regiao" {
+	if len(catalogo) != 1 {
 		t.Fatalf("catálogo inesperado: %+v", catalogo)
+	}
+	item := catalogo[0]
+	if item.ID != criada.ID || item.Nome != "Clima regional" || item.Descricao != "Previsão por região" ||
+		item.Slug != "clima/regiao" || item.URLMascarada != "http://example.com/apihub/clima/regiao" ||
+		item.URLOriginal != "https://api.example.com/v1" {
+		t.Fatalf("campos do item no catálogo inesperados: %+v", item)
 	}
 }
 
@@ -233,4 +250,57 @@ func TestHistoricoHTTPRegistraMutacoesFiltraSlugEIgnoraFalhas(t *testing.T) {
 	if len(historico) != 3 {
 		t.Fatalf("falhas 400/404 não devem gerar histórico; recebido %+v", historico)
 	}
+}
+
+func TestHistoricoHTTPMilRegistrosAbaixoDe200ms(t *testing.T) {
+	audit := repository.NewInMemoryAuditRepository()
+	ctx := context.Background()
+	base := time.Now().UTC()
+	for i := 0; i < 1000; i++ {
+		if err := audit.Registrar(ctx, domain.AuditLog{
+			ID:       fmt.Sprintf("id-%d", i),
+			Slug:     fmt.Sprintf("rota-%d", i%10),
+			Operacao: domain.OperacaoCriacao,
+			Quem:     "teste",
+			Quando:   base.Add(time.Duration(i) * time.Nanosecond),
+			Detalhes: fmt.Sprintf("alteração %d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	routeService := service.NewRouteService(repository.NewMemoryRouteRepository(), audit)
+	mux := http.NewServeMux()
+	RegisterRouteHandlers(mux, routeService)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	inicio := time.Now()
+	response, err := http.Get(server.URL + "/api/historico")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	closeErr := response.Body.Close()
+	duracao := time.Since(inicio)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status esperado %d, recebido %d: %s", http.StatusOK, response.StatusCode, body)
+	}
+	var registros []domain.AuditLog
+	if err := json.Unmarshal(body, &registros); err != nil {
+		t.Fatal(err)
+	}
+	if len(registros) != 1000 {
+		t.Fatalf("esperados 1000 registros na resposta HTTP, recebidos %d", len(registros))
+	}
+	if duracao >= 200*time.Millisecond {
+		t.Fatalf("GET /api/historico com 1000 registros excedeu 200ms: %s", duracao)
+	}
+	t.Logf("GET /api/historico com 1000 registros respondeu em %s", duracao)
 }

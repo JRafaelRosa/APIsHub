@@ -261,6 +261,32 @@ func TestReverseProxyTimeoutPadraoCincoSegundos(t *testing.T) {
 	}
 }
 
+func TestReverseProxyTimeoutPadraoRetorna504EmAteCincoVirgulaUmSegundos(t *testing.T) {
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(5200 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer external.Close()
+
+	proxy := NewReverseProxyAdapter(&routeServiceStub{routes: map[string]*domain.APIRoute{
+		"lento": {Slug: "lento", URLOriginal: external.URL, Ativa: true},
+	}}, 0)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/apihub/lento", nil)
+
+	inicio := time.Now()
+	proxy.ServeHTTP(rec, req)
+	duracao := time.Since(inicio)
+
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("status esperado %d, recebido %d", http.StatusGatewayTimeout, rec.Code)
+	}
+	if duracao > 5100*time.Millisecond {
+		t.Fatalf("timeout padrão excedeu 5,1s: %s", duracao)
+	}
+	t.Logf("proxy abortou após %s", duracao)
+}
+
 func TestReverseProxyCemRequisicoesConcorrentesLatenciaRNF01(t *testing.T) {
 	adapter := NewReverseProxyAdapter(&routeServiceStub{routes: map[string]*domain.APIRoute{
 		"rapida": {Slug: "rapida", URLOriginal: "https://api.example.test", Ativa: true},
