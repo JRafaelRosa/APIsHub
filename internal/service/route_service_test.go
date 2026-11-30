@@ -11,6 +11,22 @@ import (
 	"github.com/usuario/apishub/internal/repository"
 )
 
+type failingAuditRepository struct {
+	delegate repository.AuditRepository
+	failure  error
+}
+
+func (r *failingAuditRepository) Registrar(ctx context.Context, entry domain.AuditLog) error {
+	if r.failure != nil {
+		return r.failure
+	}
+	return r.delegate.Registrar(ctx, entry)
+}
+
+func (r *failingAuditRepository) Listar(ctx context.Context, slug string) ([]domain.AuditLog, error) {
+	return r.delegate.Listar(ctx, slug)
+}
+
 func TestAtualizarURLValidaDestinoEPreservaSlug(t *testing.T) {
 	audit := repository.NewInMemoryAuditRepository()
 	service := NewRouteService(repository.NewMemoryRouteRepository(), audit)
@@ -75,5 +91,54 @@ func TestAuditoriaDasOperacoesBemSucedidasEOperadorPadrao(t *testing.T) {
 	}
 	if historico[0].Operacao != domain.OperacaoExclusao || historico[0].Slug != slug || historico[0].Quem != "ana" {
 		t.Fatalf("registro de exclusão inesperado: %+v", historico[0])
+	}
+}
+
+func TestFalhaNoAuditRepositoryReverteMutacoesDeRota(t *testing.T) {
+	ctx := context.Background()
+	rotas := repository.NewMemoryRouteRepository()
+	auditoria := &failingAuditRepository{delegate: repository.NewInMemoryAuditRepository()}
+	service := NewRouteService(rotas, auditoria)
+
+	criada := &domain.APIRoute{
+		ID: "id-nova", Nome: "Nova rota", Slug: "nova-rota", URLOriginal: "https://nova.example", Ativa: true,
+	}
+	auditoria.failure = errors.New("auditoria indisponível")
+	if err := service.Cadastrar(ctx, criada, "operador"); !errors.Is(err, auditoria.failure) {
+		t.Fatalf("esperava erro de auditoria no cadastro, recebido %v", err)
+	}
+	if _, err := rotas.ObterPorSlug(ctx, criada.Slug); !errors.Is(err, domain.ErrRotaNaoEncontrada) {
+		t.Fatalf("cadastro deveria ser revertido após falha de auditoria, recebido %v", err)
+	}
+
+	existente := &domain.APIRoute{
+		ID: "id-existente", Nome: "Rota existente", Slug: "rota-existente", URLOriginal: "https://antiga.example", Ativa: true,
+	}
+	if err := rotas.Criar(ctx, existente); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.AtualizarURL(ctx, existente.Slug, "https://nova.example", "operador"); !errors.Is(err, auditoria.failure) {
+		t.Fatalf("esperava erro de auditoria na edição, recebido %v", err)
+	}
+	aposEdicao, err := rotas.ObterPorSlug(ctx, existente.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aposEdicao.URLOriginal != existente.URLOriginal {
+		t.Fatalf("edição deveria ser revertida: URLOriginal=%q", aposEdicao.URLOriginal)
+	}
+
+	if err := service.Remover(ctx, existente.Slug, "operador"); !errors.Is(err, auditoria.failure) {
+		t.Fatalf("esperava erro de auditoria na exclusão, recebido %v", err)
+	}
+	if _, err := rotas.ObterPorSlug(ctx, existente.Slug); err != nil {
+		t.Fatalf("exclusão deveria ser revertida após falha de auditoria: %v", err)
+	}
+	historico, err := service.ListarHistorico(ctx, existente.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(historico) != 0 {
+		t.Fatalf("falhas de auditoria não devem produzir histórico, recebido %+v", historico)
 	}
 }

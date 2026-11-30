@@ -8,21 +8,50 @@ flowchart LR
 
     subgraph APIHub [Aplicação Go - APIHub]
         direction TB
-        Handler[Camada Handler\nRotas REST & /apihub/*]
-        Service[Camada Service\nValidação & Resolução de Slug]
-        Repo[(Camada Repository\nCatálogo Thread-Safe + JSON)]
-        Proxy[Camada Proxy\nReverseProxy + Sanitização]
+        Handler[handler\nREST, UI HTML via embed]
+        RouteService[service.RouteService\nCRUD + auditoria]
+        RouteReader[service.RouteReader\nconsultas do proxy]
+        RouteRepo[repository.RouteRepository]
+        MemoryRouteRepo[MemoryRouteRepository\nmap + sync.RWMutex]
+        AuditRepo[repository.AuditRepository]
+        MemoryAuditRepo[InMemoryAuditRepository\n[]domain.AuditLog + sync.RWMutex]
+        AuditLog[domain.AuditLog]
+        Proxy[ReverseProxyAdapter\nnet/http/httputil + sanitização]
 
-        Handler --> Service
-        Service --> Repo
+        Handler --> RouteService
         Handler --> Proxy
-        Proxy --> Service
+        RouteService -. implementa .-> RouteReader
+        Proxy --> RouteReader
+        RouteService --> RouteRepo
+        RouteRepo --> MemoryRouteRepo
+        RouteService --> AuditRepo
+        AuditRepo --> MemoryAuditRepo
+        MemoryAuditRepo --> AuditLog
     end
 
-    Ext1[API Externa 1\nEx: Pagamento PIX]
-    Ext2[API Externa 2\nEx: Clima Região]
+    Cliente -- "REST / UI /apihub/{slug}" --> Handler
+    Proxy -- "requisição encaminhada" --> Externa[API externa]
+    Externa -- "resposta" --> Proxy
+    Handler -- "resposta mascarada" --> Cliente
+```
 
-    Cliente -- "1. GET /apihub/clima/regiao" --> Handler
-    Proxy -- "2. GET [https://api.clima.ext/v1](https://api.clima.ext/v1)" --> Ext2
-    Ext2 -- "3. Resposta JSON" --> Proxy
-    Handler -- "4. Resposta Mascarada" --> Cliente
+## Componentes e responsabilidades reais
+
+- **`cmd/api`** monta `MemoryRouteRepository`, `InMemoryAuditRepository`, `service.RouteService`, o proxy e os handlers HTTP.
+- **`internal/handler`** expõe `/api/rotas`, `/api/catalogo`, `/api/historico`, `/health` e a interface HTML. A página está incorporada ao binário por `embed`.
+- **`internal/service`** declara `RouteReader` (consultas usadas pelo proxy) e `RouteService` (consultas, cadastro, edição, remoção e histórico), coordenando os repositórios e a auditoria.
+- **`internal/repository`** declara `RouteRepository` e `AuditRepository`; suas implementações atuais são `MemoryRouteRepository` e `InMemoryAuditRepository`.
+- **`internal/domain`** contém `domain.APIRoute` e `domain.AuditLog`.
+- **`internal/proxy`** usa `net/http/httputil.ReverseProxy` para encaminhar chamadas, impor timeout e sanitizar headers de resposta, inclusive `Location` absoluto.
+
+## Armazenamento, busca e concorrência
+
+O catálogo e o histórico são **armazenados somente em memória**: as rotas ficam em um `map[string]*domain.APIRoute` indexado por ID e o histórico em uma fatia de `domain.AuditLog`. Os dois repositórios protegem leitura e escrita com `sync.RWMutex`; o `RouteService` serializa operações mutáveis para manter a sequência mutação/auditoria coordenada. A busca de rota por slug percorre linearmente o catálogo ativo, portanto custa **O(n)**, não O(1). A exclusão remove a rota do catálogo ativo; o evento correspondente permanece no histórico.
+
+Uma falha ao registrar auditoria após a mutação provoca tentativa de compensação (reverter cadastro, edição ou remoção); falhas de compensação também são devolvidas ao chamador. Como não há persistência externa, reiniciar o processo perde tanto o catálogo quanto o histórico.
+
+## Fluxos principais
+
+1. **Catálogo e administração:** `Handler → RouteService → RouteRepository` (e, após alterações bem-sucedidas, `AuditRepository`).
+2. **Proxy:** `Handler → ReverseProxyAdapter → RouteReader/RouteService → RouteRepository → API externa`. O proxy só resolve rotas ativas; o destino não é exposto em headers absolutos `Location` retornados ao cliente.
+3. **Consulta de histórico:** `Handler → RouteService.ListarHistorico → AuditRepository`, opcionalmente filtrando pelo slug.
