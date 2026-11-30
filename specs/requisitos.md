@@ -27,3 +27,25 @@
 
 - **RNF-03 — Portabilidade e Execução:** O sistema deve compilar em um único binário estático em Go, sem dependências externas de runtime além do sistema operacional.
     - *Critério de aceitação:* Execução bem-sucedida de `CGO_ENABLED=0 go build` gerando binário funcional.
+- ---
+
+## Requisitos Adicionados pela Mudança de Escopo (Exercício B02E05 — 27/11/2026)
+
+### RF-06 — Registro Automático de Histórico de Alterações
+- **Descrição:** O sistema deve registrar automaticamente um evento de auditoria imutável sempre que uma rota de API for criada, editada ou excluída, armazenando o identificador do autor (`quem`), a data/hora em UTC (`quando`), o tipo de operação (`CRIACAO`, `EDICAO` ou `EXCLUSAO`) e o resumo do que foi alterado (`o que mudou`).
+- **Critérios de Aceitação:**
+  1. **Criação:** Ao executar `POST /api/rotas` com sucesso (`201 Created`), o sistema grava um registro com operação `CRIACAO`, o valor do cabeçalho `X-Operador` (ou `"sistema"` caso omitido), timestamp UTC e os dados iniciais (`nome`, `slug`, `url_original`).
+  2. **Edição:** Ao executar `PUT /api/rotas/{slug}` com sucesso (`200 OK`), o sistema grava um registro com operação `EDICAO`, autor, timestamp UTC e a transição explícita `url_anterior -> url_nova`.
+  3. **Exclusão:** Ao executar `DELETE /api/rotas/{slug}` com sucesso (`204 No Content`), o sistema grava um registro com operação `EXCLUSAO`, autor, timestamp UTC e o `slug` removido, mantendo o registro no histórico mesmo após a rota sair do catálogo ativo.
+  4. **Falhas não geram histórico:** Requisições rejeitadas (`400 Bad Request`, `404 Not Found`, `409 Conflict`) não devem gerar registros de alteração.
+
+### RF-07 — Consulta de Histórico de Alterações
+- **Descrição:** O sistema deve disponibilizar consulta ao histórico de alterações por meio da API REST (`GET /api/historico`) e da interface web, permitindo visualizar todas as operações ou filtrar pelo `slug` de uma rota específica.
+- **Critérios de Aceitação:**
+  1. `GET /api/historico` retorna status `200 OK` e um array JSON ordenado do registro mais recente para o mais antigo contendo `id`, `slug`, `operacao`, `quem`, `quando` (ISO-8601 UTC) e `detalhes`.
+  2. `GET /api/historico?slug={slug}` filtra e retorna apenas os eventos referentes ao `slug` informado (incluindo eventos de rotas já excluídas).
+  3. Quando não houver registros correspondentes, retorna `200 OK` com lista vazia `[]`.
+
+### RNF-04 — Desempenho e Isolamento de Concorrência do Histórico
+- **Descrição:** O armazenamento e a consulta do histórico em memória devem ser seguros para acesso concorrente e não degradar a latência do proxy reverso.
+- **Critério de Aceitação Verificável:** A consulta `GET /api/historico` deve responder em **até 200 ms** com **1.000 registros** armazenados em memória, executando sem condições de corrida sob `go test -race ./...`.
