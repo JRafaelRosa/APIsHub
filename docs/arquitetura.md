@@ -4,33 +4,32 @@
 
 ```mermaid
 flowchart LR
-    Cliente[Cliente HTTP / Browser]
+    Cliente["Cliente HTTP / Browser"]
 
-    subgraph APIHub [Aplicação Go - APIHub]
-        direction TB
-        Handler[handler\nREST, UI HTML via embed]
-        RouteService[service.RouteService\nCRUD + auditoria]
-        RouteReader[service.RouteReader\nconsultas do proxy]
-        RouteRepo[repository.RouteRepository]
-        MemoryRouteRepo[MemoryRouteRepository\nmap + sync.RWMutex]
-        AuditRepo[repository.AuditRepository]
-        MemoryAuditRepo[InMemoryAuditRepository\n[]domain.AuditLog + sync.RWMutex]
-        AuditLog[domain.AuditLog]
-        Proxy[ReverseProxyAdapter\nnet/http/httputil + sanitização]
+    subgraph APIHub ["Aplicação Go - APIHub"]
+        Handler["handler<br/>REST, UI HTML via embed"]
+        RouteService["service.RouteService<br/>CRUD + auditoria"]
+        RouteReader["service.RouteReader<br/>consultas do proxy"]
+        RouteRepo["repository.RouteRepository"]
+        MemoryRouteRepo["MemoryRouteRepository<br/>map + sync.RWMutex"]
+        AuditRepo["repository.AuditRepository"]
+        MemoryAuditRepo["InMemoryAuditRepository<br/>[]domain.AuditLog + sync.RWMutex"]
+        AuditLog["domain.AuditLog"]
+        Proxy["ReverseProxyAdapter<br/>net/http/httputil + sanitização"]
 
         Handler --> RouteService
         Handler --> Proxy
         RouteService -. implementa .-> RouteReader
         Proxy --> RouteReader
         RouteService --> RouteRepo
-        RouteRepo --> MemoryRouteRepo
+        RouteRepo -. implementada por .-> MemoryRouteRepo
         RouteService --> AuditRepo
-        AuditRepo --> MemoryAuditRepo
+        AuditRepo -. implementada por .-> MemoryAuditRepo
         MemoryAuditRepo --> AuditLog
     end
 
     Cliente -- "REST / UI /apihub/{slug}" --> Handler
-    Proxy -- "requisição encaminhada" --> Externa[API externa]
+    Proxy -- "requisição encaminhada" --> Externa["API externa"]
     Externa -- "resposta" --> Proxy
     Handler -- "resposta mascarada" --> Cliente
 ```
